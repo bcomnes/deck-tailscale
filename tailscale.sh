@@ -3,14 +3,18 @@ set -euo pipefail
 umask 022
 
 die() { echo "$*" >&2; exit 1; }
-usage() { echo "Usage: sudo bash tailscale.sh [install|repair|uninstall]"; }
-[[ $# -le 1 ]] || { usage >&2; exit 2; }
-action=${1:-auto}
-case "$action" in
-    install|repair|uninstall|auto) ;;
+usage() { echo "Usage: sudo bash tailscale.sh [install|repair] [--keep-operator] | uninstall"; }
+action=auto
+configure_operator=true
+case ${1:-} in
+    install|repair|uninstall) action=$1; shift ;;
     --help|-h) usage; exit 0 ;;
-    *) usage >&2; exit 2 ;;
 esac
+if [[ $action != uninstall && ${1:-} == --keep-operator ]]; then
+    configure_operator=false
+    shift
+fi
+[[ $# == 0 ]] || { usage >&2; exit 2; }
 if [[ $action != uninstall && $(uname -sm) != "Linux x86_64" ]]; then
     die "This installer requires x86-64 Linux."
 fi
@@ -204,12 +208,28 @@ systemctl daemon-reload
 systemctl enable tailscaled.service
 systemctl start usr-local-bin.mount
 [[ /usr/local/bin -ef /opt/tailscale ]] || { echo "Tailscale bind mount unavailable." >&2; exit 1; }
-# Restart last. A Tailscale SSH session may disconnect here.
+# Restart before checking the active profile. A Tailscale SSH session may disconnect here.
 systemctl restart tailscaled.service
 systemctl is-active --quiet tailscaled.service
 pid=$(systemctl show tailscaled.service -p MainPID --value)
 [[ $(readlink "/proc/$pid/exe") == /usr/local/bin/tailscaled ]] || die "Daemon started from an unexpected path."
+# Set only the missing operator. Never use "up --reset" on an existing profile.
+cli=/usr/local/bin/tailscale
+login_flags=''
+if [[ $configure_operator == true ]]; then
+    operator=$("$cli" debug prefs | jq -er 'if type == "object" and has("WantRunning") then .OperatorUser // "" else error("Unexpected Tailscale preferences") end')
+    if [[ -n $operator ]]; then
+        echo "Keeping the existing Tailscale operator: $operator"
+    elif id -u deck >/dev/null 2>&1; then
+        "$cli" set --operator=deck
+        "$cli" debug prefs | jq -e '.OperatorUser == "deck"' >/dev/null || die "Unable to verify the deck operator."
+        echo "Configured deck as the local Tailscale operator."
+        login_flags=' --operator=deck'
+    else
+        echo "No local deck account. Leaving the operator unset." >&2
+    fi
+fi
 echo "Tailscale is running. Existing login and auto-update preferences are preserved."
 if [[ $action == install ]]; then
-    echo "For a new device, sign in with: sudo /usr/local/bin/tailscale up --qr --operator=deck"
+    echo "For a new device, sign in with: sudo /usr/local/bin/tailscale up --qr$login_flags"
 fi

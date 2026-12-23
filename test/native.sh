@@ -43,10 +43,18 @@ if bash /fixture/tailscale.sh; then exit 1; fi
 test -f /usr/local/bin/.existing
 rm /usr/local/bin/.existing
 
+useradd deck
+useradd otheroperator
+check_operator() {
+    /opt/tailscale/tailscale debug prefs | jq -e --arg expected "$1" '(.OperatorUser // "") == $expected' >/dev/null
+}
+
 # Model a read-only image with an empty local bin directory.
 mount --bind /usr /usr
 mount -o remount,bind,ro /usr
 bash /fixture/tailscale.sh install
+check_operator deck
+runuser -u deck -- /usr/local/bin/tailscale set --update-check=true
 check_paths() {
     systemctl is-active --quiet tailscaled
     local pid
@@ -88,8 +96,10 @@ umount /usr/local/bin
 systemctl reset-failed
 systemctl start tailscaled
 check_paths
-bash /fixture/tailscale.sh
+/usr/local/bin/tailscale set --operator=
+bash /fixture/tailscale.sh repair --keep-operator
 check_paths
+check_operator ""
 bash /fixture/uninstall.sh
 ! mountpoint -q /usr/local/bin || exit 1
 [[ ! -e /etc/systemd/system/usr-local-bin.mount && ! -e /opt/tailscale/tailscaled ]]
@@ -105,16 +115,21 @@ touch /var/lib/tailscale/keep-me
 cp /etc/default/tailscaled /tmp/defaults
 dropin=/etc/systemd/system/tailscaled.service.d
 echo "existing backup" > "$dropin/override.conf.bak"
+check_operator ""
 bash /fixture/tailscale.sh repair
 check_paths
+check_operator deck
 grep -Fx 'existing backup' "$dropin/override.conf.bak"
 cmp /etc/default/tailscaled /tmp/defaults
 test -e /var/lib/tailscale/keep-me
 # Missing files after a partial image migration should be recoverable.
+/opt/tailscale/tailscale set --operator=otheroperator
+check_operator otheroperator
 systemctl stop tailscaled
 rm /opt/tailscale/tailscale /etc/atomic-update.conf.d/tailscale.conf /etc/systemd/system/usr-local-bin.mount
 bash /fixture/tailscale.sh repair
 check_paths
+check_operator otheroperator
 grep -Fx /etc/systemd/system/usr-local-bin.mount /etc/atomic-update.conf.d/tailscale.conf
 # Only the keep list and active bind survive this simulated partial migration.
 rm /etc/systemd/system/usr-local-bin.mount "$dropin/override.conf"
