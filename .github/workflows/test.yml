@@ -16,5 +16,5 @@ jobs:
         run: |
           # Private systemd and mount namespaces, no host volumes or tailnet credentials.
           docker run -d --name deck --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp deck-test
-          trap 'docker rm -f deck' EXIT
+          trap 'docker logs --tail 20 deck; docker rm -f deck' EXIT
           docker exec deck bash /fixture/test/native.sh

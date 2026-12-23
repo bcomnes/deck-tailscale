@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -euxo pipefail
 [[ -f /.dockerenv && -f /fixture/test/native.sh ]] || exit 1
 trap 'journalctl -u usr-local-bin.mount -u tailscaled --no-pager -n 40' ERR
+for _ in {1..100}; do
+    [[ -S /run/systemd/private ]] && break
+    sleep 0.1
+done
 systemctl is-system-running --wait || systemctl is-system-running | grep -Fx degraded
 touch /usr/local/bin/.existing
 if bash /fixture/tailscale.sh; then exit 1; fi

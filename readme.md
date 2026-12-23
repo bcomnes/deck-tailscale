@@ -1,77 +1,77 @@
-# Tailscale on the Steam Deck
+# Tailscale on Steam Deck and Steam Machine
 
-## Installing Tailscale
+This fork of [deck-tailscale](https://github.com/tailscale-dev/deck-tailscale) runs the official x86-64 Linux binaries on SteamOS. It gives Tailscale's native automatic and remote updater a supported executable path while keeping the files on persistent storage.
 
-1. Clone this repo to your Deck, switch to root and enter the directory:
-   1. `git clone https://github.com/tailscale-dev/deck-tailscale.git ~/deck-tailscale`
-   2. `sudo -i`
-   3. `cd ~deck/deck-tailscale` 
-2. Run `bash tailscale.sh` to install Tailscale (or update the existing
-   installation).
-3. Run `source /etc/profile.d/tailscale.sh` to put the binaries in your path
-4. Run `tailscale up --qr --operator=deck --ssh` to have Tailscale generate
-   a login QR code. Scan the code with your phone and authenticate with
-   Tailscale to bring your Deck onto your network.
-5. Run `exit` to return to your normal user shell once you're done.
+## Before installing
 
-## Updating Tailscale
+Use a local Desktop Mode terminal. Restarting Tailscale can disconnect remote sessions. You need sudo, curl, jq, systemd, a writable persistent `/opt`, and an **empty, existing `/usr/local/bin`** on the first install. Check these on each device.
 
-Tailscale should be able to update itself now!
-
-If you are still in the root shell from the installation steps above, run:
-```bash
-tailscale update
-tailscale set --auto-update
+```sh
+findmnt -T /opt
+ls -la /usr/local/bin
 ```
 
-If you are running as the standard `deck` user, `sudo` will not find `tailscale` directly because `/opt/tailscale` is not in `sudo`'s default `secure_path`. Use the full binary path for the update:
-```bash
-sudo /opt/tailscale/tailscale update
-tailscale set --auto-update
+The installer refuses to cover existing tools or another mount. While installed, **anything you write to `/usr/local/bin` goes into `/opt/tailscale`**. Reserve this directory for Tailscale. If you already use it for other software, do not use this layout.
+
+## Install or migrate from upstream
+
+```sh
+git clone https://github.com/bcomnes/deck-tailscale.git ~/deck-tailscale-native
+cd ~/deck-tailscale-native
+less tailscale.sh
+sudo bash tailscale.sh
 ```
-*(Note: `--operator=deck` was configured during installation, so `tailscale set` can be run without `sudo`.)*
 
-If it doesn't work, keep reading.
+For an existing installation, keep your login. The installer leaves `/var/lib/tailscale/tailscaled.state` and existing `/etc/default/tailscaled` settings alone. It replaces the service override and saves a differing previous override as `override.conf.bak`.
 
-> ⚠️ This process will most likely fail if you are accessing the terminal over
-> Tailscale SSH, as it seems to be locked in a chroot jail. You should start and
-> connect through the standard SSH server instead, but remember to stop it when
-> you're done.
-> [Suggestions for how to fix this are welcomed.](https://github.com/tailscale-dev/deck-tailscale/issues/2)
+On a **new** device, sign in with the QR code. Add `--ssh` only if you want Tailscale SSH.
 
-## Updating the install script
+```sh
+sudo /usr/local/bin/tailscale up --qr --operator=deck
+```
 
-To benefit from improvements to the install script, consider rerunning it from time to time.
+## Automatic and remote updates
 
-1. Git fetch and pull to make sure you're up to date (from the standard `deck` user):
-   1. `cd ~/deck-tailscale`
-   2. `git pull`
-2. Run `sudo bash tailscale.sh` again.
+The installer preserves the current profile's preference. To opt in on either a new or existing installation, run
 
-This process overwrites the existing binaries and service file, so it's not
-recommended to tweak those files directly. The configuration file at
-`/etc/default/tailscaled` is left alone. The configuration file at
-`/etc/systemd/system/tailscaled.service.d/override.conf` is reset every time this script is run to ensure the path to the binary is correct, but the preexisting file will be backed up in that directory as `override.conf.bak`. If something goes wrong, copy those files somewhere else and re-run the install script to get back to a working state.
+```sh
+sudo /usr/local/bin/tailscale set --update-check=true --auto-update=true
+sudo /usr/local/bin/tailscale debug prefs | jq .AutoUpdate
+```
 
-## Uninstalling Tailscale
+Both `Check` and `Apply` should be true. Tailscale controls update scheduling. Its [remote update handler](https://github.com/tailscale/tailscale/blob/v1.106.6/feature/clientupdate/clientupdate.go#L251-L306) can defer updates during active Tailscale SSH sessions. Disconnect them before testing a remote rollout.
 
-1. `cd ~/deck-tailscale`
-2. Run `sudo bash uninstall.sh`
+To check for an update or run it manually, use
 
-## Common issues
+```sh
+sudo /usr/local/bin/tailscale update --dry-run
+sudo /usr/local/bin/tailscale update
+```
 
-### Broken config file
+For changes to the installer itself, run `git pull --ff-only` in the clone, review the changes, and rerun `sudo bash tailscale.sh`.
 
-Symptom: `invalid value "" for flag -port: can't be the empty string`
+## Verify after a reboot or SteamOS update
 
-Resolution: Delete `/etc/default/tailscaled` and re-run installer script.
+```sh
+systemctl is-active usr-local-bin.mount tailscaled.service
+findmnt --mountpoint /usr/local/bin
+sudo readlink /proc/$(systemctl show -p MainPID --value tailscaled)/exe
+/usr/local/bin/tailscale version
+journalctl -u tailscaled -b --no-pager | grep -iE 'c2n:|auto-update|update attempt'
+```
 
-## How it works
+Expect two active units and the executable path `/usr/local/bin/tailscaled`. A disabled or skipped mount can mean the image now includes files in `/usr/local/bin`. Inspect the directory and the mount journal before making changes. Avoid deleting files to force a mount.
 
-This script is derived from the [original guide](https://tailscale.com/blog/steam-deck), but has been
-tweaked to make the process smoother and produce an installation that comes up
-automatically on boot (no need to enter desktop mode).
+## Why this layout works
 
-The Tailscale binaries `tailscale` and `tailscaled` are installed in `/opt/tailscale/`. The Tailscale systemd unit file is installed at `/etc/systemd/system/tailscale.service`. The override file to reconfigure the services `Exec` commands is installed at `/etc/systemd/system/tailscaled.service.d/override.conf`. The defaults file for the variables `PORT` and `FLAGS` is installed at `/etc/default/tailscaled`
+[Tailscale's launcher](https://github.com/tailscale/tailscale/blob/v1.106.6/feature/clientupdate/clientupdate.go#L330-L428) checks the daemon's real path and looks for a matching CLI. Running from `/opt/tailscale` directly fails that check. A symlink resolves back to the original path. A service-private mount would leave the separate `systemd-run` updater without the CLI.
 
-The service is then started and enabled via `systemctl`.
+The service pulls in `usr-local-bin.mount` at boot. This system-wide directory bind lets both processes see the same writable binaries, including when the updater replaces them by rename. SteamOS's additional keep list covers the unit files, override, defaults, profile and boot link. The root image stays intact. No timer, custom updater, or second Tailscale identity is needed.
+
+## Uninstall
+
+From the clone, run `sudo bash uninstall.sh` locally. This stops Tailscale, removes the mount and managed files, and retains login state, any override backup and unrelated files in `/opt/tailscale`. It does not revoke the device from your tailnet.
+
+## Testing
+
+The Linux workflow uses a disposable systemd container with a read-only `/usr/local`, a masked `usr-local.mount` and a userspace Tailscale daemon. It tests the native update command in a transient systemd unit without signing into a tailnet. A live control-plane request and a SteamOS image upgrade still need device testing.
