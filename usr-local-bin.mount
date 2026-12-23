@@ -1,0 +1,15 @@
+[Unit]
+Description=Expose persistent SteamOS Tailscale binaries at their native update paths
+# Leave other local installations visible. The service also verifies the mount.
+ConditionDirectoryNotEmpty=!/usr/local/bin
+RequiresMountsFor=/opt/tailscale
+DefaultDependencies=no
+After=local-fs.target
+Before=umount.target
+Conflicts=umount.target
+
+[Mount]
+What=/opt/tailscale
+Where=/usr/local/bin
+Type=none
+Options=bind
