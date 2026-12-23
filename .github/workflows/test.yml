@@ -9,9 +9,13 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 0
       - run: shellcheck *.sh test/*.sh
       - name: Build disposable systemd environment
-        run: docker build -t deck-test -f test/Dockerfile .
+        run: |
+          mkdir test/upstream
+          git archive 4691bb20d492ae9b2f5121c3eaf6e2dc1950e73f tailscale.sh override.conf | tar -x -C test/upstream
+          docker build -t deck-test -f test/Dockerfile .
       - name: Test install, native update, restart and removal
         run: |
           # Private systemd and mount namespaces, no host volumes or tailnet credentials.

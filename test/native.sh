@@ -7,6 +7,8 @@ for _ in {1..100}; do
     sleep 0.1
 done
 systemctl is-system-running --wait || systemctl is-system-running | grep -Fx degraded
+if bash /fixture/tailscale.sh repair; then exit 1; fi
+bash /fixture/tailscale.sh uninstall
 touch /usr/local/bin/.existing
 if bash /fixture/tailscale.sh; then exit 1; fi
 test -f /usr/local/bin/.existing
@@ -15,7 +17,7 @@ rm /usr/local/bin/.existing
 # Model a read-only image with an empty local bin directory.
 mount --bind /usr /usr
 mount -o remount,bind,ro /usr
-bash /fixture/tailscale.sh
+bash /fixture/tailscale.sh install
 check_paths() {
     systemctl is-active --quiet tailscaled
     local pid
@@ -52,3 +54,36 @@ check_paths
 bash /fixture/uninstall.sh
 ! mountpoint -q /usr/local/bin || exit 1
 [[ ! -e /etc/systemd/system/usr-local-bin.mount && ! -e /opt/tailscale/tailscaled ]]
+
+# Run the pinned official installer unmodified, then adopt it in place.
+mkdir -p /etc/atomic-update.conf.d /etc/profile.d
+(cd /fixture/upstream && bash tailscale.sh)
+pid=$(systemctl show tailscaled.service -p MainPID --value)
+[[ $(readlink "/proc/$pid/exe") == /opt/tailscale/tailscaled ]]
+mkdir -p /var/lib/tailscale
+touch /var/lib/tailscale/keep-me
+cp /etc/default/tailscaled /tmp/defaults
+dropin=/etc/systemd/system/tailscaled.service.d
+echo "existing backup" > "$dropin/override.conf.bak"
+bash /fixture/tailscale.sh repair
+check_paths
+grep -Fx 'existing backup' "$dropin/override.conf.bak"
+cmp /etc/default/tailscaled /tmp/defaults
+test -e /var/lib/tailscale/keep-me
+# Missing files after a partial image migration should be recoverable.
+systemctl stop tailscaled
+rm /opt/tailscale/tailscale /etc/atomic-update.conf.d/tailscale.conf
+bash /fixture/tailscale.sh repair
+check_paths
+grep -Fx /etc/systemd/system/usr-local-bin.mount /etc/atomic-update.conf.d/tailscale.conf
+bash /fixture/tailscale.sh uninstall
+bash /fixture/tailscale.sh uninstall
+test -e /var/lib/tailscale/keep-me
+cmp /etc/default/tailscaled /tmp/defaults
+[[ ! -e $dropin/override.conf && ! -e /opt/tailscale/tailscale ]]
+[[ ! -e /etc/systemd/system/tailscaled.service && ! -e /etc/systemd/system/usr-local-bin.mount ]]
+[[ ! -e /etc/profile.d/tailscale.sh && ! -e /etc/atomic-update.conf.d/tailscale.conf ]]
+# Direct upstream removal must leave unrelated mounts and tools alone.
+(cd /fixture/upstream && bash tailscale.sh)
+bash /fixture/uninstall.sh
+[[ ! -e /opt/tailscale/tailscaled && ! -e $dropin/override.conf ]]

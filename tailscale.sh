@@ -2,14 +2,95 @@
 set -euo pipefail
 umask 022
 
-[[ $EUID == 0 ]] || { echo "Run with sudo." >&2; exit 1; }
+die() { echo "$*" >&2; exit 1; }
+usage() { echo "Usage: sudo bash tailscale.sh [install|repair|uninstall]"; }
+[[ $# -le 1 ]] || { usage >&2; exit 2; }
+action=${1:-auto}
+case "$action" in
+    install|repair|uninstall|auto) ;;
+    --help|-h) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+esac
+[[ $EUID == 0 ]] || die "Run with sudo."
 repo=$(cd -- "$(dirname -- "$0")" && pwd)
 cd "$repo"
-for file in override.conf usr-local-bin.mount; do
-    [[ -f $file ]] || { echo "Missing $file. Use a complete checkout." >&2; exit 1; }
-done
 units=/etc/systemd/system
 mount_unit=$units/usr-local-bin.mount
+dropin=$units/tailscaled.service.d
+service=$units/tailscaled.service
+keep=/etc/atomic-update.conf.d/tailscale.conf
+profile=/etc/profile.d/tailscale.sh
+defaults=/etc/default/tailscaled
+
+# Lock a stable directory across detection, installation and removal.
+exec 9</opt
+flock -n 9 || die "Another installation or removal is running."
+for path in /opt /opt/tailscale "$dropin" "$mount_unit" "$service" "$dropin/override.conf" "$keep" "$profile" "$defaults"; do
+    [[ ! -L $path ]] || die "Unexpected symlink at $path."
+    if [[ -e $path ]]; then
+        [[ $(stat -c %u "$path") == 0 && $((8#$(stat -c %a "$path") & 022)) == 0 ]] ||
+            die "Unsafe owner or permissions on $path."
+    fi
+done
+
+# Recognize the official /opt install and this fork, even if a binary is missing.
+layout=none
+if [[ -f $mount_unit ]] && grep -Fxq 'What=/opt/tailscale' "$mount_unit" &&
+    grep -Fxq 'Where=/usr/local/bin' "$mount_unit"; then
+    layout=native
+elif [[ -f $dropin/override.conf ]]; then
+    if grep -q '^ExecStart=/opt/tailscale/tailscaled ' "$dropin/override.conf"; then
+        layout=upstream
+    elif grep -Fxq 'Requires=usr-local-bin.mount' "$dropin/override.conf" &&
+        grep -q '^ExecStart=/usr/local/bin/tailscaled ' "$dropin/override.conf"; then
+        layout=native
+    fi
+elif [[ -f $keep && -d /opt/tailscale ]] && grep -Fxq /etc/profile.d/tailscale.sh "$keep"; then
+    layout=upstream
+fi
+if [[ $layout == none ]]; then
+    if [[ -e $service || -e $dropin/override.conf || -e /opt/tailscale/tailscaled || -e /opt/tailscale/tailscale ]]; then
+        die "Unrecognized Tailscale installation. Refusing to replace or remove it."
+    fi
+    case "$action" in
+        repair) die "No deck-tailscale installation found. Use install." ;;
+        uninstall) echo "Already uninstalled."; exit 0 ;;
+        *) action=install ;;
+    esac
+elif [[ $action != uninstall ]]; then
+    action=repair
+fi
+echo "Action: $action (detected layout: $layout)"
+
+if [[ $action == uninstall ]]; then
+    if [[ $layout == native ]] && mountpoint -q /usr/local/bin && [[ ! /usr/local/bin -ef /opt/tailscale ]]; then
+        die "Unrelated mount at /usr/local/bin."
+    fi
+    if [[ -f $service ]]; then
+        systemctl disable --now tailscaled.service
+    fi
+    if [[ $layout == native ]]; then
+        if mountpoint -q /usr/local/bin; then systemctl stop usr-local-bin.mount; fi
+        if [[ -f $mount_unit ]] && grep -Fxq 'What=/opt/tailscale' "$mount_unit"; then
+            rm -f "$mount_unit"
+        fi
+    fi
+    rm -f "$service" "$keep" /opt/tailscale/{tailscale,tailscaled}
+    # shellcheck disable=SC2016 # Compare the literal login script.
+    if [[ -f $profile ]] && cmp -s "$profile" <(echo 'PATH="$PATH:/opt/tailscale"'); then
+        rm -f "$profile"
+    fi
+    # Keep local configuration available for a later install.
+    rm -f "$dropin/override.conf"
+    rmdir /opt/tailscale "$dropin" 2>/dev/null || true
+    systemctl daemon-reload
+    echo "Removed Tailscale. Retained /var/lib/tailscale, $defaults and any override backup."
+    exit 0
+fi
+
+for file in override.conf usr-local-bin.mount; do
+    [[ -f $file ]] || die "Missing $file. Use a complete checkout."
+done
 # A global bind is needed because the updater starts in a separate systemd unit.
 # Never hide a user's tools or take over a different mount.
 [[ -d /usr/local/bin && ! -L /usr/local/bin ]] || { echo "Expected /usr/local/bin directory." >&2; exit 1; }
@@ -42,23 +123,12 @@ for file in tailscale tailscaled systemd/tailscaled.{service,defaults}; do
     [[ -s $src/$file ]] || { echo "Missing $file in release." >&2; exit 1; }
 done
 
-# Use the persistent SteamOS mount. These files will run as root.
-for path in /opt /opt/tailscale; do
-    [[ ! -L $path ]] || { echo "Unexpected symlink at $path." >&2; exit 1; }
-    if [[ -e $path ]]; then
-        [[ $(stat -c %u "$path") == 0 && $((8#$(stat -c %a "$path") & 022)) == 0 ]] || {
-            echo "Unsafe owner or permissions on $path." >&2; exit 1;
-        }
-    fi
-done
 # Only expose the two vendor binaries on the system-wide executable path.
 if [[ -d /opt/tailscale && ! -f $mount_unit ]]; then
     extra=$(find /opt/tailscale -mindepth 1 -maxdepth 1 ! -name tailscale ! -name tailscaled -print -quit)
     [[ -z $extra ]] || { echo "Unexpected file in /opt/tailscale: $extra" >&2; exit 1; }
 fi
 mkdir -p /opt/tailscale
-exec 9</opt/tailscale
-flock -n 9 || { echo "Another installation or update is running." >&2; exit 1; }
 
 # Replace files by rename so the running daemon survives until the last step.
 for binary in tailscale tailscaled; do
@@ -66,7 +136,6 @@ for binary in tailscale tailscaled; do
     mv -fT "/opt/tailscale/.$binary.install" "/opt/tailscale/$binary"
 done
 install -m 644 usr-local-bin.mount "$mount_unit"
-dropin=$units/tailscaled.service.d
 mkdir -p "$dropin" /etc/{default,profile.d,atomic-update.conf.d}
 if [[ ! -e /etc/profile.d/tailscale.sh ]]; then
     # shellcheck disable=SC2016 # Expand PATH at login.
@@ -76,7 +145,10 @@ if [[ ! -e /etc/default/tailscaled ]]; then
     install -m 644 "$src/systemd/tailscaled.defaults" /etc/default/tailscaled
 fi
 if [[ -f $dropin/override.conf ]] && ! cmp -s override.conf "$dropin/override.conf"; then
-    cp -f "$dropin/override.conf" "$dropin/override.conf.bak"
+    backup=$dropin/override.conf.bak
+    if [[ -e $backup || -L $backup ]]; then backup=$(mktemp "$backup.XXXXXXXX"); fi
+    cp "$dropin/override.conf" "$backup"
+    echo "Saved previous override at $backup"
 fi
 install -m 644 override.conf "$dropin/override.conf"
 install -m 644 "$src/systemd/tailscaled.service" "$units/"
@@ -102,4 +174,9 @@ systemctl start usr-local-bin.mount
 # Restart last. A Tailscale SSH session may disconnect here.
 systemctl restart tailscaled.service
 systemctl is-active --quiet tailscaled.service
-echo "Installed. Existing Tailscale login and auto-update preferences are preserved."
+pid=$(systemctl show tailscaled.service -p MainPID --value)
+[[ $(readlink "/proc/$pid/exe") == /usr/local/bin/tailscaled ]] || die "Daemon started from an unexpected path."
+echo "Tailscale is running. Existing login and auto-update preferences are preserved."
+if [[ $action == install ]]; then
+    echo "For a new device, sign in with: sudo /usr/local/bin/tailscale up --qr --operator=deck"
+fi
