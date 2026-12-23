@@ -14,6 +14,30 @@ printf '[Service]\nEnvironmentFile=/run/test-flags\n' > /run/systemd/system/tail
 test ! -e /etc/default/tailscaled
 if bash /fixture/tailscale.sh repair; then exit 1; fi
 bash /fixture/tailscale.sh uninstall
+reject_all() {
+    local mode
+    for mode in install repair uninstall; do
+        if bash /fixture/tailscale.sh "$mode"; then exit 1; fi
+    done
+}
+mkdir -p /tmp/mock-bin
+printf '#!/bin/sh\necho Linux aarch64\n' > /tmp/mock-bin/uname
+chmod +x /tmp/mock-bin/uname
+if PATH=/tmp/mock-bin:$PATH bash /fixture/tailscale.sh install; then exit 1; fi
+[[ ! -e /opt/tailscale ]]
+mkdir -p /var/lib/extensions/tailscale
+touch /var/lib/extensions/tailscale/keep-me
+reject_all
+rm /var/lib/extensions/tailscale/keep-me
+rmdir /var/lib/extensions/tailscale
+printf '[Service]\nExecStart=/bin/sleep infinity\n' > /run/systemd/system/tailscaled.service
+systemctl daemon-reload
+systemctl start tailscaled
+reject_all
+systemctl is-active --quiet tailscaled
+systemctl stop tailscaled
+rm /run/systemd/system/tailscaled.service
+systemctl daemon-reload
 touch /usr/local/bin/.existing
 if bash /fixture/tailscale.sh; then exit 1; fi
 test -f /usr/local/bin/.existing
@@ -52,6 +76,16 @@ check_paths
 [[ $(/opt/tailscale/tailscale version | head -1) == "$stable" ]]
 [[ $(/opt/tailscale/tailscaled --version | head -1) == "$stable" ]]
 systemctl stop tailscaled usr-local-bin.mount
+# A later image may supply its own binary. Even failed startup cleanup must
+# never execute it when the mount condition skips our bind.
+mount -t tmpfs tmpfs /usr/local/bin
+printf '#!/bin/sh\ntouch /tmp/wrong-cleanup\n' > /usr/local/bin/tailscaled
+chmod +x /usr/local/bin/tailscaled
+if systemctl start tailscaled; then exit 1; fi
+systemctl stop tailscaled
+[[ ! -e /tmp/wrong-cleanup ]]
+umount /usr/local/bin
+systemctl reset-failed
 systemctl start tailscaled
 check_paths
 bash /fixture/tailscale.sh
@@ -82,7 +116,12 @@ rm /opt/tailscale/tailscale /etc/atomic-update.conf.d/tailscale.conf /etc/system
 bash /fixture/tailscale.sh repair
 check_paths
 grep -Fx /etc/systemd/system/usr-local-bin.mount /etc/atomic-update.conf.d/tailscale.conf
+# Only the keep list and active bind survive this simulated partial migration.
+rm /etc/systemd/system/usr-local-bin.mount "$dropin/override.conf"
+systemctl daemon-reload
+mountpoint -q /usr/local/bin
 bash /fixture/tailscale.sh uninstall
+if mountpoint -q /usr/local/bin; then exit 1; fi
 bash /fixture/tailscale.sh uninstall
 test -e /var/lib/tailscale/keep-me
 cmp /etc/default/tailscaled /tmp/defaults

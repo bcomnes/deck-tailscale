@@ -11,6 +11,9 @@ case "$action" in
     --help|-h) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
 esac
+if [[ $action != uninstall && $(uname -sm) != "Linux x86_64" ]]; then
+    die "This installer requires x86-64 Linux."
+fi
 [[ $EUID == 0 ]] || die "Run with sudo."
 repo=$(cd -- "$(dirname -- "$0")" && pwd)
 cd "$repo"
@@ -33,6 +36,16 @@ for path in /opt /opt/tailscale "$dropin" "$mount_unit" "$service" "$dropin/over
     fi
 done
 
+# Never shadow a packaged service or stop a different daemon after an image change.
+fragment=$(systemctl show -p FragmentPath --value tailscaled.service)
+[[ -z $fragment || $fragment == "$service" ]] || die "Another installation owns $fragment."
+for path in /run/systemd/system /usr/local/lib/systemd/system /usr/lib/systemd/system; do
+    [[ ! -e $path/tailscaled.service ]] || die "Conflicting unit: $path/tailscaled.service"
+done
+if [[ -e /var/lib/extensions/tailscale || -L /var/lib/extensions/tailscale ]]; then
+    die "Legacy Tailscale system extension detected. Migrate it separately before using this installer."
+fi
+
 # Recognize the official /opt install and this fork, even if a binary is missing.
 layout=none
 owns_mount=false
@@ -49,6 +62,16 @@ elif [[ -f $dropin/override.conf ]]; then
     fi
 elif [[ -f $keep && -d /opt/tailscale ]] && grep -Fxq /etc/profile.d/tailscale.sh "$keep"; then
     layout=upstream
+fi
+# The image updater can preserve only part of the native installation.
+# A live bind can outlast both its unit file and the service override.
+bound=false
+if mountpoint -q /usr/local/bin && [[ /usr/local/bin -ef /opt/tailscale ]]; then
+    bound=true
+fi
+if [[ $layout == upstream ]] && { [[ $bound == true ]] ||
+    grep -Fxqs /etc/systemd/system/usr-local-bin.mount "$keep"; }; then
+    layout=native
 fi
 if [[ -f $service ]] && ! grep -q '^ExecStart=/usr/sbin/tailscaled ' "$service"; then
     die "Unrecognized $service. Refusing to replace or remove it."
@@ -68,8 +91,9 @@ fi
 echo "Action: $action (detected layout: $layout)"
 
 if [[ $action == uninstall ]]; then
-    if [[ $layout == native ]] && mountpoint -q /usr/local/bin && [[ ! /usr/local/bin -ef /opt/tailscale ]]; then
-        die "Unrelated mount at /usr/local/bin."
+    if [[ $layout == native ]]; then
+        if [[ -e $mount_unit && $owns_mount != true ]]; then die "Unrelated mount unit."; fi
+        if mountpoint -q /usr/local/bin && [[ $bound != true ]]; then die "Unrelated mount at /usr/local/bin."; fi
     fi
     if [[ -f $service ]]; then
         systemctl disable --now tailscaled.service
@@ -79,7 +103,10 @@ if [[ $action == uninstall ]]; then
         if [[ -L $link && $(readlink "$link") == "$service" ]]; then rm -f "$link"; fi
     fi
     if [[ $layout == native ]]; then
-        if mountpoint -q /usr/local/bin; then systemctl stop usr-local-bin.mount; fi
+        if [[ $bound == true ]]; then
+            systemctl stop usr-local-bin.mount
+            [[ ! /usr/local/bin -ef /opt/tailscale ]] || die "Unable to detach the Tailscale bind mount."
+        fi
         if [[ $owns_mount == true ]]; then
             rm -f "$mount_unit"
         fi
@@ -173,12 +200,6 @@ cat > /etc/atomic-update.conf.d/tailscale.conf <<'KEEP'
 /etc/systemd/system/usr-local-bin.mount
 KEEP
 
-# Migrate old system-extension installations only after staging succeeded.
-if [[ -d /var/lib/extensions/tailscale ]]; then
-    systemd-sysext unmerge
-    rm -rf /var/lib/extensions/tailscale
-    systemd-sysext merge
-fi
 systemctl daemon-reload
 systemctl enable tailscaled.service
 systemctl start usr-local-bin.mount
