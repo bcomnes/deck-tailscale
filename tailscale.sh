@@ -35,8 +35,10 @@ done
 
 # Recognize the official /opt install and this fork, even if a binary is missing.
 layout=none
+owns_mount=false
 if [[ -f $mount_unit ]] && grep -Fxq 'What=/opt/tailscale' "$mount_unit" &&
     grep -Fxq 'Where=/usr/local/bin' "$mount_unit"; then
+    owns_mount=true
     layout=native
 elif [[ -f $dropin/override.conf ]]; then
     if grep -q '^ExecStart=/opt/tailscale/tailscaled ' "$dropin/override.conf"; then
@@ -47,6 +49,9 @@ elif [[ -f $dropin/override.conf ]]; then
     fi
 elif [[ -f $keep && -d /opt/tailscale ]] && grep -Fxq /etc/profile.d/tailscale.sh "$keep"; then
     layout=upstream
+fi
+if [[ -f $service ]] && ! grep -q '^ExecStart=/usr/sbin/tailscaled ' "$service"; then
+    die "Unrecognized $service. Refusing to replace or remove it."
 fi
 if [[ $layout == none ]]; then
     if [[ -e $service || -e $dropin/override.conf || -e /opt/tailscale/tailscaled || -e /opt/tailscale/tailscale ]]; then
@@ -68,10 +73,14 @@ if [[ $action == uninstall ]]; then
     fi
     if [[ -f $service ]]; then
         systemctl disable --now tailscaled.service
+    else
+        if systemctl is-active --quiet tailscaled.service; then systemctl stop tailscaled.service; fi
+        link=$units/multi-user.target.wants/tailscaled.service
+        if [[ -L $link && $(readlink "$link") == "$service" ]]; then rm -f "$link"; fi
     fi
     if [[ $layout == native ]]; then
         if mountpoint -q /usr/local/bin; then systemctl stop usr-local-bin.mount; fi
-        if [[ -f $mount_unit ]] && grep -Fxq 'What=/opt/tailscale' "$mount_unit"; then
+        if [[ $owns_mount == true ]]; then
             rm -f "$mount_unit"
         fi
     fi
@@ -94,15 +103,16 @@ done
 # A global bind is needed because the updater starts in a separate systemd unit.
 # Never hide a user's tools or take over a different mount.
 [[ -d /usr/local/bin && ! -L /usr/local/bin ]] || { echo "Expected /usr/local/bin directory." >&2; exit 1; }
-if [[ -e $mount_unit || -L $mount_unit ]]; then
-    grep -Fxq 'What=/opt/tailscale' "$mount_unit" || { echo "Existing $mount_unit is unrelated." >&2; exit 1; }
-elif systemctl cat usr-local-bin.mount &>/dev/null; then
-    echo "An existing unit manages /usr/local/bin." >&2
-    exit 1
+if [[ -e $mount_unit && $owns_mount != true ]]; then
+    die "Existing $mount_unit is unrelated."
 fi
 if mountpoint -q /usr/local/bin; then
-    [[ -f $mount_unit && /usr/local/bin -ef /opt/tailscale ]] || { echo "Unrelated mount at /usr/local/bin." >&2; exit 1; }
+    # A lost mount unit can be reconstructed while its original bind is live.
+    [[ $layout == native && /usr/local/bin -ef /opt/tailscale ]] || die "Unrelated mount at /usr/local/bin."
 else
+    if [[ ! -f $mount_unit ]] && systemctl cat usr-local-bin.mount &>/dev/null; then
+        die "An existing unit manages /usr/local/bin."
+    fi
     contents=$(ls -A /usr/local/bin)
     [[ -z $contents ]] || { echo "Refusing to hide files in /usr/local/bin." >&2; exit 1; }
 fi
@@ -130,12 +140,14 @@ if [[ -d /opt/tailscale && ! -f $mount_unit ]]; then
 fi
 mkdir -p /opt/tailscale
 
+# Establish ownership before the first binary write so interrupted installs can retry.
+install -m 644 usr-local-bin.mount "$mount_unit"
+
 # Replace files by rename so the running daemon survives until the last step.
 for binary in tailscale tailscaled; do
     install -m 755 "$src/$binary" "/opt/tailscale/.$binary.install"
     mv -fT "/opt/tailscale/.$binary.install" "/opt/tailscale/$binary"
 done
-install -m 644 usr-local-bin.mount "$mount_unit"
 mkdir -p "$dropin" /etc/{default,profile.d,atomic-update.conf.d}
 if [[ ! -e /etc/profile.d/tailscale.sh ]]; then
     # shellcheck disable=SC2016 # Expand PATH at login.

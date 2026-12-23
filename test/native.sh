@@ -7,6 +7,11 @@ for _ in {1..100}; do
     sleep 0.1
 done
 systemctl is-system-running --wait || systemctl is-system-running | grep -Fx degraded
+# Use a runtime-only override so the fresh install must create its own defaults.
+mkdir -p /run/systemd/system/tailscaled.service.d
+echo 'FLAGS="--tun=userspace-networking"' > /run/test-flags
+printf '[Service]\nEnvironmentFile=/run/test-flags\n' > /run/systemd/system/tailscaled.service.d/test.conf
+test ! -e /etc/default/tailscaled
 if bash /fixture/tailscale.sh repair; then exit 1; fi
 bash /fixture/tailscale.sh uninstall
 touch /usr/local/bin/.existing
@@ -28,7 +33,7 @@ check_paths() {
     systemd-run --wait --pipe --collect /usr/local/bin/tailscale version --json
 }
 check_paths
-grep -F 'userspace-networking' /etc/default/tailscaled
+grep -F 'PORT=' /etc/default/tailscaled
 grep -Fx /etc/systemd/system/usr-local-bin.mount /etc/atomic-update.conf.d/tailscale.conf
 systemd-analyze verify tailscaled.service usr-local-bin.mount
 # Exercise the real Tailscale updater with a previous stable binary, without
@@ -57,6 +62,7 @@ bash /fixture/uninstall.sh
 
 # Run the pinned official installer unmodified, then adopt it in place.
 mkdir -p /etc/atomic-update.conf.d /etc/profile.d
+echo '# local settings' >> /etc/default/tailscaled
 (cd /fixture/upstream && bash tailscale.sh)
 pid=$(systemctl show tailscaled.service -p MainPID --value)
 [[ $(readlink "/proc/$pid/exe") == /opt/tailscale/tailscaled ]]
@@ -72,7 +78,7 @@ cmp /etc/default/tailscaled /tmp/defaults
 test -e /var/lib/tailscale/keep-me
 # Missing files after a partial image migration should be recoverable.
 systemctl stop tailscaled
-rm /opt/tailscale/tailscale /etc/atomic-update.conf.d/tailscale.conf
+rm /opt/tailscale/tailscale /etc/atomic-update.conf.d/tailscale.conf /etc/systemd/system/usr-local-bin.mount
 bash /fixture/tailscale.sh repair
 check_paths
 grep -Fx /etc/systemd/system/usr-local-bin.mount /etc/atomic-update.conf.d/tailscale.conf
@@ -87,3 +93,10 @@ cmp /etc/default/tailscaled /tmp/defaults
 (cd /fixture/upstream && bash tailscale.sh)
 bash /fixture/uninstall.sh
 [[ ! -e /opt/tailscale/tailscaled && ! -e $dropin/override.conf ]]
+
+# Unrelated units must survive all modes.
+echo unrelated > /etc/systemd/system/tailscaled.service
+for mode in install repair uninstall; do
+    if bash /fixture/tailscale.sh "$mode"; then exit 1; fi
+    grep -Fx unrelated /etc/systemd/system/tailscaled.service
+done
