@@ -1,21 +1,35 @@
 # Tailscale on Steam Deck and Steam Machine
 
-This fork of [deck-tailscale](https://github.com/tailscale-dev/deck-tailscale) runs the official x86-64 Linux binaries on SteamOS. It gives Tailscale's native automatic and remote updater a supported executable path while keeping the files on persistent storage.
+**Already using [tailscale-dev/deck-tailscale](https://github.com/tailscale-dev/deck-tailscale)?** [Get this fork](#get-the-installer) and run `sudo bash tailscale.sh repair` from its directory. Leave the existing installation and login in place. For a new device, follow [Fresh install](#fresh-install).
+
+## What this fork changes
+
+Both installers use Tailscale’s official x86-64 Linux binaries and keep them in persistent storage on SteamOS. This fork changes how systemd starts Tailscale so its built-in updater can find and replace both executables.
+
+| Behavior | Upstream at [4691bb2](https://github.com/tailscale-dev/deck-tailscale/commit/4691bb20d492ae9b2f5121c3eaf6e2dc1950e73f) | This fork |
+| --- | --- | --- |
+| Files on disk | `/opt/tailscale` | Same directory, also mounted at `/usr/local/bin` |
+| Running daemon | [`/opt/tailscale/tailscaled`](https://github.com/tailscale-dev/deck-tailscale/blob/4691bb20d492ae9b2f5121c3eaf6e2dc1950e73f/override.conf#L5) | [`/usr/local/bin/tailscaled`](override.conf) |
+| Manual update | Run `sudo /opt/tailscale/tailscale update` | Run `sudo /usr/local/bin/tailscale update` |
+| Automatic and remote updates | The launcher can fail to find the CLI even with auto-update enabled | Both the daemon and its separate updater see the CLI at the expected path |
+| Existing device | Rerunning upstream restores the original layout | `repair` migrates in place and preserves the device identity and preferences |
+
+The symptom this addresses is `tailscale executable not found in expected place`. A saved `Apply: true` means you opted in. It does not tell you whether an update succeeded. See [why this layout works](#why-this-layout-works) and [the source revisions](#source-revisions).
 
 ## Before installing
 
-Use a local Desktop Mode terminal. Restarting Tailscale can disconnect remote sessions. You need sudo, curl, jq, systemd, a writable persistent `/opt`, and an **empty, existing `/usr/local/bin`** on the first install. Check these on each device.
+Use a local Desktop Mode terminal. Restarting Tailscale can disconnect remote sessions. You need sudo, curl, jq, systemd, a writable persistent `/opt`, and an **empty, existing `/usr/local/bin`** on the first install **or migration from upstream**. Check these on each device.
 
 ```sh
 findmnt -T /opt
 ls -la /usr/local/bin
 ```
 
-The installer refuses to cover existing tools or another mount. While installed, **anything you write to `/usr/local/bin` goes into `/opt/tailscale`**. Reserve this directory for Tailscale. If you already use it for other software, do not use this layout.
+After migration, seeing the Tailscale binaries there is expected. The installer refuses to cover existing tools or another mount. While installed, **anything you write to `/usr/local/bin` goes into `/opt/tailscale`**. Reserve this directory for Tailscale. If you already use it for other software, do not use this layout.
 
 ## Get the installer
 
-Use this fork for all three operations, including repairs of the [official Steam Deck installer](https://github.com/tailscale-dev/deck-tailscale). On each device, clone it once or pull the latest changes in an existing clone of this fork.
+Use the commands below from the **fork’s checkout**. Cloning into a separate directory lets you keep an existing upstream checkout. Running the original installer again will restore its `/opt` startup path.
 
 ```sh
 git clone https://github.com/bcomnes/deck-tailscale.git ~/deck-tailscale-native
@@ -48,20 +62,24 @@ Skip uninstall and leave the device signed in. From this fork's clone, run
 sudo bash tailscale.sh repair
 ```
 
-Repair recognizes the upstream `/opt/tailscale` layout and this fork. It downloads the current stable release, verifies its checksum, refreshes both binaries and systemd files, rebuilds the SteamOS keep list, and restarts the daemon. It checks that the process is running from `/usr/local/bin/tailscaled`. Repair refuses a fresh device or an unrecognized installation.
+Repair targets the SteamOS `/opt/tailscale` layout from deck-tailscale and this fork. Package-manager installs and custom Linux services are outside its scope. It downloads the current stable release, verifies its checksum, refreshes both binaries and systemd files, rebuilds the SteamOS keep list, and restarts the daemon. It checks that the process is running from `/usr/local/bin/tailscaled`. Repair refuses a fresh device or an unrecognized installation.
 
 The existing state in `/var/lib/tailscale` holds the login and profile preferences. Repair keeps that state, existing `/etc/default/tailscaled` settings and earlier override backups. It saves a differing override alongside the original as `override.conf.bak` or a uniquely named backup. Review custom overrides before reapplying any settings. Do not restore the old executable path.
 
 ## Automatic and remote updates
 
-The installer preserves the current profile's preference. To opt in on either a new or existing installation, run
+- **Automatic** updates follow the active profile’s preferences and Tailscale’s schedule.
+- **Remote** updates start with a request from Tailscale’s control plane. Both paths use the same native launcher.
+- **Manual** updates run the CLI directly. They can succeed even when the launcher cannot locate the CLI.
+
+Repair preserves the current profile's preference. To opt in on either a new or existing installation, run
 
 ```sh
 sudo /usr/local/bin/tailscale set --update-check=true --auto-update=true
 sudo /usr/local/bin/tailscale debug prefs | jq .AutoUpdate
 ```
 
-Both `Check` and `Apply` should be true. Tailscale controls update scheduling. Its [remote update handler](https://github.com/tailscale/tailscale/blob/v1.106.6/feature/clientupdate/clientupdate.go#L251-L306) can defer updates during active Tailscale SSH sessions. Disconnect them before testing a remote rollout.
+Both `Check` and `Apply` should be true. Tailscale controls update scheduling. Its [remote update handler](https://github.com/tailscale/tailscale/blob/bd219a1824803eebe7d61aa7454d94c684f2d22d/feature/clientupdate/clientupdate.go#L251-L306) can defer updates during active Tailscale SSH sessions. Disconnect them before testing a remote rollout.
 
 To check for an update or run it manually, use
 
@@ -70,7 +88,7 @@ sudo /usr/local/bin/tailscale update --dry-run
 sudo /usr/local/bin/tailscale update
 ```
 
-For changes to the installer itself, run `git pull --ff-only` in the clone, review the changes, and rerun `sudo bash tailscale.sh`.
+Updating Tailscale changes the binaries. To apply changes to this fork’s service and mount files, run `git pull --ff-only` in the fork’s clone, review the changes, then run `sudo bash tailscale.sh repair`.
 
 ## Verify after a reboot or SteamOS update
 
@@ -86,7 +104,7 @@ Expect two active units and the executable path `/usr/local/bin/tailscaled`. A d
 
 ## Why this layout works
 
-[Tailscale's launcher](https://github.com/tailscale/tailscale/blob/v1.106.6/feature/clientupdate/clientupdate.go#L330-L428) checks the daemon's real path and looks for a matching CLI. Running from `/opt/tailscale` directly fails that check. A symlink resolves back to the original path. A service-private mount would leave the separate `systemd-run` updater without the CLI.
+[Tailscale's launcher](https://github.com/tailscale/tailscale/blob/bd219a1824803eebe7d61aa7454d94c684f2d22d/feature/clientupdate/clientupdate.go#L330-L428) checks the daemon's real path and looks for a matching CLI. Running from `/opt/tailscale` directly fails that check. A symlink resolves back to the original path. A service-private mount would leave the separate `systemd-run` updater without the CLI.
 
 The service pulls in `usr-local-bin.mount` at boot. This system-wide directory bind lets both processes see the same writable binaries, including when the updater replaces them by rename. SteamOS's additional keep list covers the unit files, override, defaults, profile and boot link. The root image stays intact. No timer, custom updater, or second Tailscale identity is needed.
 
@@ -100,6 +118,16 @@ sudo bash tailscale.sh uninstall
 
 The original `sudo bash uninstall.sh` entry point also works. Removal stops and disables the service, unmounts the fork's bind mount if present and removes the binaries, units, override, stock PATH script and keep list. Repeating it is safe. It retains login state, `/etc/default/tailscaled`, override backups and unrelated files. It does not revoke the device from your tailnet. Any other software using Tailscale will lose tailnet connectivity.
 
+## Source revisions
+
+| Repository | Commit and role |
+| --- | --- |
+| [tailscale-dev/deck-tailscale](https://github.com/tailscale-dev/deck-tailscale) | [`dee3fec`](https://github.com/tailscale-dev/deck-tailscale/commit/dee3fecb400d68cc4e5968d9ea0d9bf8f66923ec) introduced the persistent `/opt` layout. [`4691bb2`](https://github.com/tailscale-dev/deck-tailscale/commit/4691bb20d492ae9b2f5121c3eaf6e2dc1950e73f) is the fork point and the exact upstream installer CI runs for migration tests. |
+| [tailscale/tailscale](https://github.com/tailscale/tailscale) | The launcher in [v1.104.7 (`cbc74fe`)](https://github.com/tailscale/tailscale/blob/cbc74fe48ef1b1649f69a4d9a602319427e25102/feature/clientupdate/clientupdate.go#L330-L374) and [v1.106.6 (`bd219a1`)](https://github.com/tailscale/tailscale/blob/bd219a1824803eebe7d61aa7454d94c684f2d22d/feature/clientupdate/clientupdate.go#L330-L374) recognizes `/usr/local/bin`. These are reference versions. The installer fetches the current stable release. |
+| [bcomnes/deck-tailscale](https://github.com/bcomnes/deck-tailscale) | [`ed82fec`](https://github.com/bcomnes/deck-tailscale/commit/ed82fecb89e0542d2715f2152438ad1049d13012) added the bind mount. [`01cfca8`](https://github.com/bcomnes/deck-tailscale/commit/01cfca805bf418894b89a98a5a177a18e7411f2f) added install, repair and uninstall. [`9515919`](https://github.com/bcomnes/deck-tailscale/commit/95159199b26bea9d6541bc3e13e134e642a3daab) added missing mount unit recovery and checks for unrelated installations. |
+
 ## Testing
 
-The Linux workflow uses a disposable systemd container with a read-only `/usr/local`, a masked `usr-local.mount` and a userspace Tailscale daemon. It runs the [pinned upstream installer](https://github.com/tailscale-dev/deck-tailscale/commit/4691bb20d492ae9b2f5121c3eaf6e2dc1950e73f) for migration and removal tests. It tests the native update command in a transient systemd unit without signing into a tailnet. A live control-plane request and a SteamOS image upgrade still need device testing.
+The [Linux integration test](test/native.sh) uses a disposable systemd container with read-only `/usr`, a masked `usr-local.mount` and a userspace Tailscale daemon. It covers fresh installation, migration from upstream, repair of missing files and removal of either layout.
+
+The [verified run](https://github.com/bcomnes/deck-tailscale/actions/runs/51211965932) also ran the native updater in a transient systemd unit and checked the binaries after restart. It did not join a tailnet. A live control-plane request and persistence across a SteamOS image upgrade still need device testing.
