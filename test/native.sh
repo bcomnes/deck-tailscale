@@ -13,8 +13,8 @@ test -f /usr/local/bin/.existing
 rm /usr/local/bin/.existing
 
 # Model a read-only image with an empty local bin directory.
-mount --bind /usr/local /usr/local
-mount -o remount,bind,ro /usr/local
+mount --bind /usr /usr
+mount -o remount,bind,ro /usr
 bash /fixture/tailscale.sh
 check_paths() {
     systemctl is-active --quiet tailscaled
