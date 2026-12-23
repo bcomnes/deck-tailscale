@@ -122,14 +122,16 @@ check_operator deck
 grep -Fx 'existing backup' "$dropin/override.conf.bak"
 cmp /etc/default/tailscaled /tmp/defaults
 test -e /var/lib/tailscale/keep-me
-# Missing files after a partial image migration should be recoverable.
+# A signed-out daemon may only hold the operator in memory.
 /opt/tailscale/tailscale set --operator=otheroperator
 check_operator otheroperator
+bash /fixture/tailscale.sh repair
+check_operator otheroperator
+# Missing files after a partial image migration should be recoverable.
 systemctl stop tailscaled
 rm /opt/tailscale/tailscale /etc/atomic-update.conf.d/tailscale.conf /etc/systemd/system/usr-local-bin.mount
 bash /fixture/tailscale.sh repair
 check_paths
-check_operator otheroperator
 grep -Fx /etc/systemd/system/usr-local-bin.mount /etc/atomic-update.conf.d/tailscale.conf
 # Only the keep list and active bind survive this simulated partial migration.
 rm /etc/systemd/system/usr-local-bin.mount "$dropin/override.conf"

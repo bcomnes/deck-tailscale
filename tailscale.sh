@@ -208,6 +208,16 @@ systemctl daemon-reload
 systemctl enable tailscaled.service
 systemctl start usr-local-bin.mount
 [[ /usr/local/bin -ef /opt/tailscale ]] || { echo "Tailscale bind mount unavailable." >&2; exit 1; }
+read_operator() {
+    /usr/local/bin/tailscale debug prefs |
+        jq -er 'if type == "object" and has("WantRunning") then .OperatorUser // "" else error("Unexpected Tailscale preferences") end'
+}
+# An unauthenticated daemon can hold preferences only in memory. Capture
+# its operator before restart, then prefer any saved operator loaded on start.
+prior_operator=''
+if [[ $configure_operator == true ]] && systemctl is-active --quiet tailscaled.service; then
+    prior_operator=$(read_operator)
+fi
 # Restart before checking the active profile. A Tailscale SSH session may disconnect here.
 systemctl restart tailscaled.service
 systemctl is-active --quiet tailscaled.service
@@ -217,16 +227,23 @@ pid=$(systemctl show tailscaled.service -p MainPID --value)
 cli=/usr/local/bin/tailscale
 login_flags=''
 if [[ $configure_operator == true ]]; then
-    operator=$("$cli" debug prefs | jq -er 'if type == "object" and has("WantRunning") then .OperatorUser // "" else error("Unexpected Tailscale preferences") end')
+    operator=$(read_operator)
+    if [[ -z $operator ]]; then
+        if [[ -n $prior_operator ]]; then
+            operator=$prior_operator
+        elif id -u deck >/dev/null 2>&1; then
+            operator=deck
+        else
+            echo "No local deck account. Leaving the operator unset." >&2
+        fi
+        if [[ -n $operator ]]; then
+            "$cli" set --operator="$operator"
+            [[ $(read_operator) == "$operator" ]] || die "Unable to verify the Tailscale operator."
+        fi
+    fi
     if [[ -n $operator ]]; then
-        echo "Keeping the existing Tailscale operator: $operator"
-    elif id -u deck >/dev/null 2>&1; then
-        "$cli" set --operator=deck
-        "$cli" debug prefs | jq -e '.OperatorUser == "deck"' >/dev/null || die "Unable to verify the deck operator."
-        echo "Configured deck as the local Tailscale operator."
-        login_flags=' --operator=deck'
-    else
-        echo "No local deck account. Leaving the operator unset." >&2
+        echo "Local Tailscale operator: $operator"
+        if [[ $operator == deck ]]; then login_flags=' --operator=deck'; fi
     fi
 fi
 echo "Tailscale is running. Existing login and auto-update preferences are preserved."

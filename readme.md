@@ -12,7 +12,7 @@ Both installers use Tailscale’s official x86-64 Linux binaries and keep them i
 | Running daemon | [`/opt/tailscale/tailscaled`](https://github.com/tailscale-dev/deck-tailscale/blob/4691bb20d492ae9b2f5121c3eaf6e2dc1950e73f/override.conf#L5) | [`/usr/local/bin/tailscaled`](override.conf) |
 | Manual update | Run `sudo /opt/tailscale/tailscale update` | Run `sudo /usr/local/bin/tailscale update` |
 | Automatic and remote updates | The launcher can fail to find the CLI even with auto-update enabled | Both the daemon and its separate updater see the CLI at the expected path |
-| Existing device | Rerunning upstream restores the original layout | `repair` migrates in place and preserves the device identity and preferences |
+| Existing device | Rerunning upstream restores the original layout | `repair` migrates in place and keeps the device identity and sets a missing [local operator](#local-operator) to `deck` |
 
 The symptom this addresses is `tailscale executable not found in expected place`. A saved `Apply: true` means you opted in. It does not tell you whether an update succeeded. See [why this layout works](#why-this-layout-works) and [the source revisions](#source-revisions).
 
@@ -28,6 +28,19 @@ ls -la /usr/local/bin
 After migration, seeing the Tailscale binaries there is expected. The installer refuses to cover existing tools or another mount. While installed, **anything you write to `/usr/local/bin` goes into `/opt/tailscale`**. Reserve this directory for Tailscale. If you already use it for other software, do not use this layout.
 
 If systemd finds a different `tailscaled.service` or a legacy system extension under `/var/lib/extensions/tailscale`, the installer stops before changing files. Use the original installation method to manage those installations. You can check which unit is active with `systemctl show -p FragmentPath tailscaled.service`. The upstream Deck installer and this fork use `/etc/systemd/system/tailscaled.service`.
+
+## Local operator
+
+The [upstream Steam Deck setup](https://github.com/tailscale-dev/deck-tailscale#installing-tailscale) recommends `--operator=deck` at sign-in. This fork applies the same default on install and repair when the local `deck` account exists and the active profile has no operator. It keeps any existing operator. Uninstall leaves the saved profile intact.
+
+**This gives all programs running as `deck` permission to manage local Tailscale settings without sudo**, including connecting and disconnecting. This is separate from Tailscale SSH login rules and Linux sudo access. To leave the current operator setting untouched, even when empty, append `--keep-operator` to the install or repair command. For fresh sign-in with that option, omit `--operator=deck` from the login command too.
+
+If you already installed the fork and only need to grant this permission, check the current operator first. If it is unset and you want `deck`, run the second command. No reinstall or restart is needed.
+
+```sh
+sudo /usr/local/bin/tailscale debug prefs | jq .OperatorUser
+sudo /usr/local/bin/tailscale set --operator=deck
+```
 
 ## Get the installer
 
@@ -66,7 +79,7 @@ sudo bash tailscale.sh repair
 
 Repair targets the SteamOS `/opt/tailscale` layout from deck-tailscale and this fork. Package-manager installs and custom Linux services are outside its scope. It downloads the current stable release, verifies its checksum, refreshes both binaries and systemd files, rebuilds the SteamOS keep list, and restarts the daemon. It checks that the process is running from `/usr/local/bin/tailscaled`. Repair refuses a fresh device or an unrecognized installation.
 
-The existing state in `/var/lib/tailscale` holds the login and profile preferences. Repair keeps that state, existing `/etc/default/tailscaled` settings and earlier override backups. It saves a differing override alongside the original as `override.conf.bak` or a uniquely named backup. Review custom overrides before reapplying any settings. Do not restore the old executable path.
+The existing state in `/var/lib/tailscale` holds the login and profile preferences. Repair sets a [missing operator](#local-operator) with `tailscale set` unless you pass `--keep-operator`. It preserves the login, SSH and update preferences, existing `/etc/default/tailscaled` settings and earlier override backups. It saves a differing override alongside the original as `override.conf.bak` or a uniquely named backup. Review custom overrides before reapplying any settings. Do not restore the old executable path.
 
 ### Repair over Tailscale SSH
 
@@ -98,7 +111,7 @@ On the device, check the latest repair log and your saved preferences.
 
 ```sh
 journalctl -b -u tailscale-repair.service --no-pager -n 30
-sudo /usr/local/bin/tailscale debug prefs | jq '{RunSSH, AutoUpdate}'
+sudo /usr/local/bin/tailscale debug prefs | jq '{OperatorUser, RunSSH, AutoUpdate}'
 ```
 
 Look for `Tailscale is running` followed by `tailscale-repair.service: Deactivated successfully.` Check that `RunSSH` is true and the update settings match your previous choices. If you cannot reconnect, use the local terminal to read the repair log and run `journalctl -b -u usr-local-bin.mount -u tailscaled.service --no-pager`.
@@ -176,6 +189,6 @@ We tested [revision `70a343d`](https://github.com/bcomnes/deck-tailscale/commit/
 
 These repairs ran the installer over SSH. A remote update initiated by Tailscale’s control plane is a separate operation.
 
-The [Linux integration test](test/native.sh) uses a disposable systemd container with read-only `/usr`, a masked `usr-local.mount` and a userspace Tailscale daemon. It covers fresh installation, migration from upstream, repair of missing files and removal of either layout.
+The [Linux integration test](test/native.sh) uses a disposable systemd container with read-only `/usr`, a masked `usr-local.mount` and a userspace Tailscale daemon. It covers fresh installation, operator permissions, opt-out, preservation of another operator, migration from upstream, repair of missing files and removal of either layout.
 
 The [verified run](https://github.com/bcomnes/deck-tailscale/actions/runs/51211965932) also ran the native updater in a transient systemd unit and checked the binaries after restart. It did not join a tailnet. A live control-plane request and persistence across a SteamOS image upgrade still need device testing.
