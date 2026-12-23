@@ -1,6 +1,6 @@
 # Tailscale on Steam Deck and Steam Machine
 
-**Already using [tailscale-dev/deck-tailscale](https://github.com/tailscale-dev/deck-tailscale)?** [Get this fork](#get-the-installer) and run `sudo bash tailscale.sh repair` from its directory. Leave the existing installation and login in place. For a new device, follow [Fresh install](#fresh-install).
+**Already using [tailscale-dev/deck-tailscale](https://github.com/tailscale-dev/deck-tailscale)?** Choose [local repair](#repair-in-place) or [repair over Tailscale SSH](#repair-over-tailscale-ssh). Leave the existing installation and login in place. For a new device, follow [Fresh install](#fresh-install).
 
 ## What this fork changes
 
@@ -18,7 +18,7 @@ The symptom this addresses is `tailscale executable not found in expected place`
 
 ## Before installing
 
-Use a local Desktop Mode terminal. Restarting Tailscale can disconnect remote sessions. You need sudo, curl, jq, systemd, a writable persistent `/opt`, and an **empty, existing `/usr/local/bin`** on the first install **or migration from upstream**. Check these on each device.
+Use a local Desktop Mode terminal for installation and removal. For remote repair, follow the [detached procedure](#repair-over-tailscale-ssh) so the installer survives the SSH disconnect. You need sudo, curl, jq, systemd, a writable persistent `/opt`, and an **empty, existing `/usr/local/bin`** on the first install **or migration from upstream**. Check these on each device.
 
 ```sh
 findmnt -T /opt
@@ -39,7 +39,7 @@ cd ~/deck-tailscale-native
 less tailscale.sh
 ```
 
-| Situation | Command |
+| Situation | Local command |
 | --- | --- |
 | New device | `sudo bash tailscale.sh install` |
 | Official deck-tailscale install or a damaged install from this fork | `sudo bash tailscale.sh repair` |
@@ -58,7 +58,7 @@ Sign in using the QR code. Add `--ssh` to the second command only if you want Ta
 
 ### Repair in place
 
-Skip uninstall and leave the device signed in. From this fork's clone, run
+Skip uninstall and leave the device signed in. In a local Desktop Mode terminal, [get the installer](#get-the-installer) and run
 
 ```sh
 sudo bash tailscale.sh repair
@@ -67,6 +67,43 @@ sudo bash tailscale.sh repair
 Repair targets the SteamOS `/opt/tailscale` layout from deck-tailscale and this fork. Package-manager installs and custom Linux services are outside its scope. It downloads the current stable release, verifies its checksum, refreshes both binaries and systemd files, rebuilds the SteamOS keep list, and restarts the daemon. It checks that the process is running from `/usr/local/bin/tailscaled`. Repair refuses a fresh device or an unrecognized installation.
 
 The existing state in `/var/lib/tailscale` holds the login and profile preferences. Repair keeps that state, existing `/etc/default/tailscaled` settings and earlier override backups. It saves a differing override alongside the original as `override.conf.bak` or a uniquely named backup. Review custom overrides before reapplying any settings. Do not restore the old executable path.
+
+### Repair over Tailscale SSH
+
+Use this option when Tailscale SSH already works and you can run `sudo` as `deck`. **Have local access available** in case Tailscale fails to restart. The repair replaces the binaries and restarts the daemon, which disconnects Tailscale SSH sessions.
+
+From your client, connect to the device. Replace `steamdeck` with `steammachine` or its actual tailnet name throughout.
+
+```sh
+ssh deck@steamdeck
+```
+
+On the SteamOS device, [check the prerequisites](#before-installing) and [clone the fork](#get-the-installer) if needed. Run the following **instead of the local repair command**.
+
+```sh
+cd ~/deck-tailscale-native
+sudo systemd-run --unit=tailscale-repair \
+  /usr/bin/bash "$PWD/tailscale.sh" repair
+```
+
+Enter the device’s sudo password. `Running as unit: tailscale-repair.service` confirms that systemd launched a temporary service. It runs independently of your shell and does not schedule future repairs. SSH may exit with status 255 when the daemon restarts. The disconnect alone does not tell you whether repair succeeded.
+
+Wait about 30 seconds, then reconnect from your client.
+
+```sh
+ssh deck@steamdeck
+```
+
+On the device, check the latest repair log and your saved preferences.
+
+```sh
+journalctl -b -u tailscale-repair.service --no-pager -n 30
+sudo /usr/local/bin/tailscale debug prefs | jq '{RunSSH, AutoUpdate}'
+```
+
+Look for `Tailscale is running` followed by `tailscale-repair.service: Deactivated successfully.` Check that `RunSSH` is true and the update settings match your previous choices. If you cannot reconnect, use the local terminal to read the repair log and run `journalctl -b -u usr-local-bin.mount -u tailscaled.service --no-pager`.
+
+Once the repair succeeds, [verify the mount and daemon](#verify-after-a-reboot-or-steamos-update). When ready to interrupt the device, run `sudo systemctl reboot`, reconnect and repeat those checks.
 
 ## Automatic and remote updates
 
@@ -90,7 +127,7 @@ sudo /usr/local/bin/tailscale update --dry-run
 sudo /usr/local/bin/tailscale update
 ```
 
-Updating Tailscale changes the binaries. To apply changes to this fork’s service and mount files, run `git pull --ff-only` in the fork’s clone, review the changes, then run `sudo bash tailscale.sh repair`.
+Updating Tailscale changes the binaries. To apply changes to this fork’s service and mount files, run `git pull --ff-only` in the fork’s clone, review the changes, then repeat the [local](#repair-in-place) or [remote](#repair-over-tailscale-ssh) repair procedure.
 
 ## Verify after a reboot or SteamOS update
 
@@ -129,6 +166,15 @@ The original `sudo bash uninstall.sh` entry point also works. Removal stops and 
 | [bcomnes/deck-tailscale](https://github.com/bcomnes/deck-tailscale) | [`ed82fec`](https://github.com/bcomnes/deck-tailscale/commit/ed82fecb89e0542d2715f2152438ad1049d13012) added the bind mount. [`01cfca8`](https://github.com/bcomnes/deck-tailscale/commit/01cfca805bf418894b89a98a5a177a18e7411f2f) added install, repair and uninstall. [`9515919`](https://github.com/bcomnes/deck-tailscale/commit/95159199b26bea9d6541bc3e13e134e642a3daab) added missing mount unit recovery and checks for unrelated installations. |
 
 ## Testing
+
+We tested [revision `70a343d`](https://github.com/bcomnes/deck-tailscale/commit/70a343d6573af249498a6eccfc0dbec5ec70e970) on both devices using the detached SSH procedure above.
+
+| Device | In-place repair | After reboot |
+| --- | --- | --- |
+| Steam Machine | Upgraded 1.104.7 to 1.106.6 and reconnected over Tailscale SSH | Verified the mount, daemon path, SSH and auto-update settings |
+| Steam Deck | Migrated the existing 1.106.6 installation and reconnected over Tailscale SSH | Pending verification |
+
+These repairs ran the installer over SSH. A remote update initiated by Tailscale’s control plane is a separate operation.
 
 The [Linux integration test](test/native.sh) uses a disposable systemd container with read-only `/usr`, a masked `usr-local.mount` and a userspace Tailscale daemon. It covers fresh installation, migration from upstream, repair of missing files and removal of either layout.
 
