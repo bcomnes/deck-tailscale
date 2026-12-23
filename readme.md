@@ -27,6 +27,8 @@ ls -la /usr/local/bin
 
 After migration, seeing the Tailscale binaries there is expected. The installer refuses to cover existing tools or another mount. While installed, **anything you write to `/usr/local/bin` goes into `/opt/tailscale`**. Reserve this directory for Tailscale. If you already use it for other software, do not use this layout.
 
+If systemd finds a different `tailscaled.service` or a legacy system extension under `/var/lib/extensions/tailscale`, the installer stops before changing files. Use the original installation method to manage those installations. You can check which unit is active with `systemctl show -p FragmentPath tailscaled.service`. The upstream Deck installer and this fork use `/etc/systemd/system/tailscaled.service`.
+
 ## Get the installer
 
 Use the commands below from the **fork’s checkout**. Cloning into a separate directory lets you keep an existing upstream checkout. Running the original installer again will restore its `/opt` startup path.
@@ -100,7 +102,7 @@ sudo readlink /proc/$(systemctl show -p MainPID --value tailscaled)/exe
 journalctl -u tailscaled -b --no-pager | grep -iE 'c2n:|auto-update|update attempt'
 ```
 
-Expect two active units and the executable path `/usr/local/bin/tailscaled`. A disabled or skipped mount can mean the image now includes files in `/usr/local/bin`. Inspect the directory and the mount journal before making changes. Avoid deleting files to force a mount.
+Expect two active units and the executable path `/usr/local/bin/tailscaled`. The service checks the bind before starting and runs cleanup from the persistent path even if the mount fails. A disabled or skipped mount can mean the image now includes files in `/usr/local/bin`. Inspect the directory and the mount journal before making changes. Avoid deleting files to force a mount.
 
 ## Why this layout works
 

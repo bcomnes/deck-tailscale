@@ -20,10 +20,10 @@ reject_all() {
         if bash /fixture/tailscale.sh "$mode"; then exit 1; fi
     done
 }
-mkdir -p /tmp/mock-bin
-printf '#!/bin/sh\necho Linux aarch64\n' > /tmp/mock-bin/uname
-chmod +x /tmp/mock-bin/uname
-if PATH=/tmp/mock-bin:$PATH bash /fixture/tailscale.sh install; then exit 1; fi
+mkdir -p /fixture/mock-bin
+printf '#!/bin/sh\necho Linux aarch64\n' > /fixture/mock-bin/uname
+chmod +x /fixture/mock-bin/uname
+if PATH=/fixture/mock-bin:$PATH bash /fixture/tailscale.sh install; then exit 1; fi
 [[ ! -e /opt/tailscale ]]
 mkdir -p /var/lib/extensions/tailscale
 touch /var/lib/extensions/tailscale/keep-me
